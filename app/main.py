@@ -1,15 +1,19 @@
 from __future__ import annotations
 
 import logging
+from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import StreamingResponse
 
+from app.api_proxy import APIProxy
 from app.callbacks import CallbackNotifier
 from app.config import settings
 from app.llm_adapter import build_llm_adapter
 from app.message_router import MessageRouter
 from app.models import CallbackRegistration, IncomingMessage, StateEvent, TaskRecord
 from app.orchestrator import AgentOrchestrator
+from app.proxy_models import AnthropicRequest, AnthropicResponse
 from app.storage import InMemoryStateStore
 from app.task_queue import InMemoryTaskQueue
 from app.tool_executor import build_default_tool_executor
@@ -19,8 +23,9 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)s %(name)s %(message)s",
 )
 
-app = FastAPI(title="Cloud Message-Driven Agent Platform", version="0.1.0")
+app = FastAPI(title="Cloud Message-Driven Agent Platform", version="0.2.0")
 
+# Initialize original components
 store = InMemoryStateStore()
 queue = InMemoryTaskQueue()
 router = MessageRouter()
@@ -28,6 +33,9 @@ llm_adapter = build_llm_adapter()
 tool_executor = build_default_tool_executor()
 notifier = CallbackNotifier(store)
 orchestrator = AgentOrchestrator(queue=queue, store=store, llm=llm_adapter, tools=tool_executor, notifier=notifier)
+
+# Initialize API proxy for multi-provider routing
+api_proxy = APIProxy()
 
 
 @app.on_event("startup")
@@ -69,3 +77,46 @@ async def get_task(task_id: str) -> dict:
 @app.get("/health")
 async def health() -> dict:
     return {"ok": True, "tools": tool_executor.list_tool_names(), "llm_adapter": settings.llm_adapter}
+
+
+# API Proxy routes for multi-provider routing
+@app.post("/v1/messages")
+async def v1_messages(request: Request) -> Any:
+    """Handle Anthropic-compatible chat completions with multi-provider routing."""
+    try:
+        body = await request.json()
+        anthropic_request = AnthropicRequest(**body)
+
+        if anthropic_request.stream:
+            async def stream_generator():
+                async for chunk in api_proxy.process_stream_request(anthropic_request):
+                    yield chunk
+
+            return StreamingResponse(
+                stream_generator(),
+                media_type="text/event-stream",
+                headers={
+                    "Cache-Control": "no-cache",
+                    "Connection": "keep-alive",
+                    "X-Accel-Buffering": "no",
+                },
+            )
+        else:
+            response = await api_proxy.process_request(anthropic_request)
+            return response.model_dump()
+    except Exception as e:
+        logging.exception("Error processing request")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/config")
+async def get_config() -> dict:
+    """Get current configuration."""
+    return api_proxy.config_manager.get_config().model_dump()
+
+
+@app.post("/api/reload")
+async def reload_config() -> dict:
+    """Reload configuration."""
+    api_proxy.config_manager.reload()
+    return {"status": "Configuration reloaded"}
