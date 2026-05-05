@@ -35,6 +35,14 @@
 2. 启动服务：
    `uvicorn app.main:app --host 0.0.0.0 --port 8000`
 
+## Docker 部署
+1. 构建镜像：
+   `docker build -t local-agent-platform:latest .`
+2. 启动容器：
+   `docker run --rm -p 8000:8000 local-agent-platform:latest`
+3. 健康检查：
+   `curl http://127.0.0.1:8000/health`
+
 ## 可选环境变量
 - `LLM_ADAPTER=echo|http`（默认 `echo`）
 - `CUSTOM_MODEL_URL=http://localhost:9000/infer`（当 `LLM_ADAPTER=http` 时使用）
